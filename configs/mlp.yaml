@@ -1,0 +1,34 @@
+# One MLP on top of each frozen encoder, trained on CC3M with the SigLIP loss.
+# Every option is listed; any of them can be overridden from the command line, e.g.
+#   python scripts/train.py --config mlp train.seed=1 train.out_dir=out/mlp_seed1
+
+model:
+  image_dim: 1536         # DINOv2-B: CLS token + average of the patch tokens
+  text_dim: 768           # EmbeddingGemma
+  hidden_dim: 2048        # width of each MLP's hidden layer
+  embed_dim: 512          # size of the shared space
+  init_temperature: 10.0  # SigLIP
+  init_bias: -10.0        # SigLIP
+
+optim:                    # AdamW
+  lr: 1.0e-3              # peak learning rate
+  min_lr: 0.0             # final learning rate
+  warmup_steps: 500       # linear warmup, then cosine decay
+  weight_decay: 1.0e-4    # on weight matrices only
+  beta1: 0.9
+  beta2: 0.999
+  grad_clip: 1.0          # max gradient norm
+
+train:
+  data_dir: data/cc3m_features
+  out_dir: out/mlp
+  init_from: scratch      # scratch | resume (from out_dir/ckpt.pt)
+  overwrite: false        # allow a scratch run to replace an existing run in out_dir
+  captions: original      # original | ib | sv | lla, or several joined by "+"
+  rows: ""                # optional .npy of row numbers, to train on a subset
+  batch_size: 4096
+  max_steps: 10000
+  log_interval: 50        # training diagnostics -> train.csv (see align/training/diagnostics.py)
+  eval_interval: 500      # validate -> val.csv, keep best.pt, save ckpt.pt (for resuming)
+  seed: 0
+  device: cuda

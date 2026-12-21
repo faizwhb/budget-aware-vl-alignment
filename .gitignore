@@ -1,0 +1,25 @@
+# Generated: features and runs (python scripts/prepare_data.py, python scripts/train.py)
+/data/
+/models/
+/out/
+/results/
+/logs/
+/figures/
+
+# Work in progress, not part of the package yet
+/scripts/[0-9]*.py
+/scripts/common.py
+/scripts/eval_*.py
+/plan*.md
+/README.md
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Secrets and editors
+.env
+.vscode/
+.idea/
