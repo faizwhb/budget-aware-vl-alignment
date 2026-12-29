@@ -5,16 +5,18 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from align.encoders import DEFAULT_TEXT_ENCODER, text_features_file
+
 
 class PairLoader:
     """Reads the arrays made by align/data/prepare.py. Row i of the image array belongs with row i of the text array."""
 
     def __init__(self, split_dir: str | Path, batch_size: int, captions: list[str] = ("original",), rows: str = "",
-                 seed: int = 0, device: str = "cpu"):
+                 seed: int = 0, device: str = "cpu", text_encoder: str = DEFAULT_TEXT_ENCODER):
         split_dir = Path(split_dir)
         # memmap: the arrays stay on disk and only the rows we ask for are read (all of CC3M is ~13 GB)
         self.image = np.load(split_dir / "image.npy", mmap_mode="r")
-        self.texts = [np.load(split_dir / f"text_{name}.npy", mmap_mode="r") for name in captions]
+        self.texts = [np.load(split_dir / text_features_file(name, text_encoder), mmap_mode="r") for name in captions]
         assert all(len(t) == len(self.image) for t in self.texts), "image and text arrays differ in length"
         self.rows = np.load(rows) if rows else np.arange(len(self.image))
         self.batch_size = batch_size

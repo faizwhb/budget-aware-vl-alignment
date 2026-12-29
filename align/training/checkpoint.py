@@ -7,7 +7,7 @@ A run keeps two files in train.out_dir:
 Each is a dict with:
     model           model state_dict (the two MLPs, temperature and bias; the frozen towers are not included)
     model_config    asdict(AlignConfig), enough to rebuild the model for inference
-    towers          names of the frozen encoders the heads were trained on
+    towers          names of the frozen encoders the heads were trained on (the text one is train.text_encoder)
     config          the full experiment config
     step            last completed training step
     metrics         validation metrics at that step
@@ -25,7 +25,7 @@ from pathlib import Path
 import torch
 
 from align.config import Config, config_to_dict
-from align.encoders import TOWERS
+from align.encoders import text_encoder_for, towers
 from align.model import AlignConfig, AlignModel
 
 
@@ -35,7 +35,7 @@ def save_checkpoint(path: Path, model: AlignModel, step: int, metrics: dict, cfg
     torch.save({
         "model": model.state_dict(),
         "model_config": asdict(cfg.model),
-        "towers": TOWERS,
+        "towers": towers(cfg.train.text_encoder),
         "config": config_to_dict(cfg),
         "step": step,
         "metrics": metrics,
@@ -52,8 +52,7 @@ def load_checkpoint(path: Path, device: str = "cpu") -> dict:
 
 def model_from_checkpoint(ckpt: dict) -> AlignModel:
     """Rebuild the model described by ckpt["model_config"] and load its weights."""
-    if ckpt.get("towers", TOWERS) != TOWERS:
-        raise ValueError(f"these heads were trained on {ckpt['towers']}, but the code uses {TOWERS}")
+    text_encoder_for(ckpt.get("towers", towers()))  # raises if the heads were trained on towers this code doesn't know
     model = AlignModel(AlignConfig(**ckpt["model_config"]))
     model.load_state_dict(ckpt["model"])
     return model

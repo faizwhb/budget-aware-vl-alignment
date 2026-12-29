@@ -37,6 +37,7 @@ class TrainConfig:
     init_from: str = "scratch"  # "scratch" or "resume" (continue from out_dir/ckpt.pt)
     overwrite: bool = False  # allow a scratch run to replace an existing run in out_dir
     captions: str = "original"  # caption sets joined by "+"; with several, each image draws one at random per step
+    text_encoder: str = "embeddinggemma"  # whose caption features to read: a key of align.encoders.TEXT_ENCODERS
     rows: str = ""  # optional .npy file of row numbers: train on this subset only
     batch_size: int = 4096  # every other text in the batch is a wrong answer, so bigger = harder and better
     max_steps: int = 10000
@@ -48,6 +49,8 @@ class TrainConfig:
     def __post_init__(self):
         assert self.init_from in ("scratch", "resume"), 'train.init_from must be "scratch" or "resume"'
         assert self.batch_size >= 2, "train.batch_size must be at least 2: the loss needs wrong pairs to compare with"
+        from align.encoders import TEXT_ENCODERS  # here, not at the top: the encoders import heavy libraries
+        assert self.text_encoder in TEXT_ENCODERS, f"train.text_encoder must be one of {sorted(TEXT_ENCODERS)}"
 
 
 @dataclass

@@ -68,8 +68,10 @@ def train(cfg: Config):
 
     # data: features the frozen towers produced earlier, so no tower runs during training
     data_dir = Path(tc.data_dir)
-    train_loader = PairLoader(data_dir / "train", tc.batch_size, tc.captions.split("+"), tc.rows, tc.seed, tc.device)
-    val_image, val_text = PairLoader(data_dir / "val", tc.batch_size, device=tc.device).all_pairs()
+    train_loader = PairLoader(data_dir / "train", tc.batch_size, tc.captions.split("+"), tc.rows, tc.seed, tc.device, tc.text_encoder)
+    val_image, val_text = PairLoader(data_dir / "val", tc.batch_size, device=tc.device, text_encoder=tc.text_encoder).all_pairs()
+    if val_text.shape[1] != mc.text_dim:
+        raise TrainingError(f"{tc.text_encoder} gives {val_text.shape[1]} numbers per caption; set model.text_dim={val_text.shape[1]}")
 
     # model + optimizer
     model = AlignModel(mc).to(tc.device)

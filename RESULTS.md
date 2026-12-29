@@ -168,3 +168,99 @@ python scripts/sail_robustness.py                # rewrite, encode, score -> res
 - **One encoding of the unchanged captions:** the old run encoded the 5,000 first captions separately from Result 1; 2,337 came out bit-identical, the rest differ by float16 noise (lowest cosine 0.999997). The clean script uses Result 1's encoding, which moves other rows by at most 0.04 points (2 photos), e.g. unchanged photo → caption R@1 38.84 → 38.82.
 
 **Files.** `scripts/sail_robustness.py`, `align/data/changes.py`; results `results/sail/{robustness.json, rewrites.json, changed.pt}`.
+
+---
+
+## 3. Your own aligner on your own budget
+
+**Idea.** Pick any image backbone and any text backbone, trained separately. Freeze both, and run each over your image-caption pairs **once**, saving the outputs. Training then never touches the backbones: it reads the saved vectors and trains one small layer per side to bring the two spaces together.
+
+**Our choice.**
+
+| Step | What |
+|---|---|
+| Image backbone (frozen) | DINOv2-B (`facebook/dinov2-base`, 86,580,480 parameters). Feature: CLS token and mean of the patch tokens, 1,536-d. |
+| Text backbone (frozen) | EmbeddingGemma 1 (`google/embeddinggemma-300m`, 307,581,696 parameters; text only). Feature: its sentence embedding, 768-d. |
+| 1. Cache, once | CC3M training set: 2,905,954 image-caption pairs. Saved as float16: images 8.93 GB, captions 4.46 GB (`data/cc3m_features/`). |
+| 2. Align, cheaply | One MLP per side: LayerNorm → Linear 2,048 → GELU → Linear 512, unit length. 6,825,474 trained parameters in total, 16 times fewer than SAIL's layer (109,109,250). SigLIP's sigmoid loss with a learned temperature and bias (`configs/mlp.yaml`). |
+
+### Before training: the frozen pair (Phase C)
+
+COCO test, DINOv2-B CLS (768-d) against EmbeddingGemma (768-d), no layer:
+- **Recall at chance:** photo → caption R@1 0.02% (1 of 5,000 photos) and caption → photo R@1 0.004% (1 of 25,000 captions), against 0.02% for chance.
+- **Neighbourhoods already overlap:** mutual kNN@10 is 0.161 (chance 0.002), with CKA 0.480. Each space puts similar things together, but the two spaces' coordinates are unrelated.
+
+### Exp 1: train the layer on all of CC3M (original captions, 3 seeds)
+
+| Seed | CC3M validation R@1 (mean of both directions) | Best step (of 10,000) | COCO photo → caption R@1 | COCO caption → photo R@1 |
+|---|---|---|---|---|
+| 0 | 32.92 | 3,500 | 34.94 | 27.03 |
+| 1 | 32.54 | 3,500 | 35.00 | 27.11 |
+| 2 | 33.04 | 3,500 | 35.58 | 26.84 |
+| **Mean** | **32.83** | | **35.17** | **27.00** |
+
+- **From chance to useful:** COCO R@1 rises from 0.02% / 0.004% to 35.17% / 27.00%. SAIL reaches 54.22 / 42.73 with larger encoders, a 16× larger layer and 8× more data (Result 1).
+- **It overfits after step 3,500.** In seed 0, validation R@1 falls from 32.92 at step 3,500 to 30.86 at step 9,999. Over the same span validation loss rises from 3.530 to 3.988 and training loss falls from 2.534 to 1.802. One pass over CC3M is about 709 steps (2,905,954 / 4,096), so the best checkpoint has seen the data about 5 times.
+
+### Exp 2: which captions? (3 seeds each)
+
+All three runs train on the 2,823,019 pairs (97.1% of CC3M) that have an InstructBLIP caption from DreamLIP. With "both", each photo draws one of its two captions at random for every batch.
+
+| Captions | CC3M validation R@1, 3 seeds | Best steps | COCO R@1, mean of 3 seeds (photo → caption / caption → photo) |
+|---|---|---|---|
+| Original (web alt-text) | 32.83, 32.46, 32.83 (mean 32.70) | 4,000, 5,500, 4,000 | 34.59 / 26.61 |
+| InstructBLIP only | 23.94, 23.94, 24.26 (mean 24.05) | 2,500, 2,000, 2,500 | 42.16 / 35.37 |
+| Both | 33.63, 33.58, 33.94 (mean 33.72) | 9,500, 7,500, 8,500 | 44.15 / 35.51 |
+
+- **Model-written captions help on COCO.** InstructBLIP captions alone raise COCO by 7.57 points photo → caption and 8.76 caption → photo (42.16 / 35.37 against 34.59 / 26.61). They lower CC3M validation (24.05 against 32.70), whose captions are web alt-text. Using both raises validation too (33.72) and gives the best COCO score (44.15 / 35.51).
+- **Spread:** seed-to-seed standard deviation on COCO is 0.17–0.68 points.
+- **The best model by CC3M validation is `e2_both/seed2`** (33.94, step 8,500). Every later test uses it.
+
+### Exp 3: what else matters? (seed 0 each)
+
+| Run | CC3M validation R@1 | Best step | COCO R@1 (photo → caption / caption → photo) |
+|---|---|---|---|
+| Baseline (Exp 1, seed 0) | 32.92 | 3,500 | 34.94 / 27.03 |
+| Batch 1,024 | 31.84 | 8,500 | 33.54 / 26.49 |
+| Batch 16,384 | 33.15 | 1,500 | 36.44 / 27.18 |
+| 3,000 steps instead of 10,000 | 33.42 | 2,999 | 35.44 / 27.13 |
+| Shared space 256-d instead of 512 | 32.02 | 4,000 | 34.76 / 26.68 |
+| Shared space 1,024-d | 32.81 | 3,500 | 35.14 / 27.38 |
+| Cleaned data (1,524,795 pairs) | 31.34 | 1,500 | 36.06 / 27.94 |
+| Random 1,524,795 pairs (control) | 30.54 | 1,500 | 33.30 / 25.73 |
+
+- **Most settings barely matter.** Batch size (1,024 to 16,384), run length and the size of the shared space move COCO by at most 1.5 points (photo → caption), and validation by at most 1.1.
+- **Cleaning beats an equally large random subset:** COCO 36.06 / 27.94 against 33.30 / 25.73, and validation 31.34 against 30.54. The cleaned run also beats the full data (34.94 / 27.03) on COCO, with 52.5% of the pairs.
+- **Cleaning** (`scripts/clean_cc3m.py`):
+  1. One pair per caption (lower case; punctuation and spacing ignored): 2,905,954 → 2,024,968.
+  2. Drop near-duplicate photos (PCA-256 cosine above 0.95): → 1,905,997.
+  3. Drop the 20% our own model scores worst, each half scored by a model trained on the other half: → 1,524,795.
+- **The random control** draws 1,524,795 pairs from all of CC3M. It shares 800,584 pairs with the cleaned set, as two independent draws of that size would (expected about 800,089).
+
+![COCO R@1 for every run](figures/runs.png)
+
+Bars: mean over seeds; dots: each seed. Dashed: SAIL (Result 1), with larger encoders, a 16× larger layer and 8× more data.
+
+Recreate:
+```bash
+python scripts/cache_cc3m.py                     # DINOv2-B over every CC3M photo, once  -> results/features/cc3m/
+python scripts/cache_cc3m.py --split validation
+python scripts/dreamlip_captions.py              # DreamLIP's captions                     -> results/captions/dreamlip_short.tsv
+python scripts/prepare_data.py --captions original ib   # pack, and EmbeddingGemma over the captions -> data/cc3m_features/
+python scripts/clean_cc3m.py                     # Exp 3's cleaned and random subsets
+python scripts/experiments.py list               # every training command; run one with: experiments.py run e2_both
+python scripts/ours_coco.py                      # COCO for the frozen pair and every run -> results/ours/coco.json, figures/runs.png
+```
+
+**Clean scripts checked (Dec 29).**
+- **Caching:** one CC3M shard (`cc3m-validation-0000`, 840 photos) re-downloaded and re-encoded with `scripts/cache_cc3m.py`: features bit-identical to the cached piece, same keys and captions.
+- **DreamLIP captions:** `scripts/dreamlip_captions.py` writes `dreamlip_short.tsv` byte-identical to the one used; 2,823,019 of our 2,905,954 photos (97.15%) have DreamLIP captions.
+- **Training:** for all 19 runs, `scripts/experiments.py` resolves to exactly the config saved with the run (`out/<run>/seed<n>/config.yaml`). The only difference is `train.overwrite`, set when three runs were redone, which does not change training. `rows_ib.npy` (2,823,019 rows) is reproduced exactly. The runs were not retrained.
+- **COCO:** `scripts/ours_coco.py` reproduces the best step, CC3M validation R@1 and COCO R@1 of all 19 checkpoints, and the frozen pair's recall, mutual kNN (0.1611) and CKA (0.4800). Our towers re-encoded on a sample (every 50th photo and its captions): lowest cosine 0.999997 for photos, 0.9999998 for captions.
+- **Cleaning:** rerun in full with the two saved half-models: `rows_clean.npy`, `rows_random.npy` and both halves are byte-identical, and so is every count (2,024,968 → 1,905,997 → 1,524,795; 800,584 pairs shared with the control).
+- **Corrected:**
+  - **Before training, caption → photo R@1** is 0.004% (1 of 25,000 captions), not 0.00% (0 of 25,000). The stored value had been rounded to 0.00.
+  - **Exp 1's mean caption → photo R@1** is 27.00, not 26.99. The seeds are 27.032, 27.112 and 26.844; 26.99 came from averaging their rounded values.
+- **CC3M validation ties:** the logged validation values (and the choice of best step) count ties between word-for-word repeated captions as hits; 231 of the 13,443 validation pairs have such a caption. Counted as misses, validation is 0.08–0.19 lower per run, and `e2_both/seed2` stays the best (33.75).
+
+**Files.** Scripts: `scripts/{cache_cc3m,dreamlip_captions,prepare_data,clean_cc3m,experiments,train,ours_coco}.py`; config: `configs/mlp.yaml`; package: `align/` (training), `align/evaluation/similarity.py`. Results: `out/<run>/seed<n>/`, `results/ours/coco.json`, `results/cleaning/stats.json`.

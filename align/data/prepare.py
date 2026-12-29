@@ -5,7 +5,8 @@ Every split gets a folder where row i of each file belongs to the same image:
     keys.txt                                    CC3M image ids
     captions_original.txt                       one caption per line
     captions_{ib,sv,lla}.txt                    DreamLIP's captions (blank line if an image has none), train only
-    text_<name>.npy         float16 (N, 768)    text features of captions_<name>.txt
+    text_<name>.npy         float16 (N, 768)    text features of captions_<name>.txt (EmbeddingGemma)
+    text_<name>.<encoder>.npy                   the same from another text encoder (align/encoders/text.py)
 """
 
 import os
@@ -16,11 +17,13 @@ import numpy as np
 import torch
 from numpy.lib.format import open_memmap
 
+from align.encoders import DEFAULT_TEXT_ENCODER, text_features_file
+
 DREAMLIP_SETS = ("ib", "sv", "lla")  # InstructBLIP, ShareGPT4V, LLaVA
 
 
 def read_dreamlip(path: Path) -> dict[str, list[str]]:
-    """key -> [ib, sv, lla] captions, from the tab-separated file made by scripts/9_dreamlip.py"""
+    """key -> [ib, sv, lla] captions, from the tab-separated file made by scripts/dreamlip_captions.py"""
     with open(path) as f:
         rows = (line.rstrip("\n").split("\t") for line in f)
         return {key: captions for key, *captions in rows}
@@ -56,9 +59,10 @@ def pack_pieces(pieces: list[Path], out_dir: Path, dreamlip: dict | None = None)
     print(f"{out_dir.name}: {total:,} pairs from {len(pieces)} pieces -> {out_dir}")
 
 
-def encode_captions(split_dir: Path, name: str, encoder, chunk: int = 50_000):
-    """captions_<name>.txt -> text_<name>.npy. Takes hours for all of CC3M, so it can be stopped and resumed."""
-    out = split_dir / f"text_{name}.npy"
+def encode_captions(split_dir: Path, name: str, encoder, chunk: int = 50_000, text_encoder: str = DEFAULT_TEXT_ENCODER):
+    """captions_<name>.txt -> text_<name>.npy (or text_<name>.<encoder>.npy). Takes hours for all of CC3M,
+    so it can be stopped and resumed."""
+    out = split_dir / text_features_file(name, text_encoder)
     if out.exists():
         print(f"{out} already exists")
         return
@@ -66,16 +70,17 @@ def encode_captions(split_dir: Path, name: str, encoder, chunk: int = 50_000):
     n = len(captions)
     assert n == len(np.load(split_dir / "image.npy", mmap_mode="r")), "captions and images differ in number"
 
-    tmp, progress = split_dir / f"text_{name}.tmp.npy", split_dir / f"text_{name}.progress"
+    tmp, progress = out.with_suffix(".tmp.npy"), out.with_suffix(".progress")
+    dim = getattr(encoder, "DIM", 768)  # numbers per caption; a plain function (as in the tests) gives EmbeddingGemma's
     done = int(progress.read_text()) if progress.exists() and tmp.exists() else 0
-    text = open_memmap(tmp, mode="r+") if done else open_memmap(tmp, mode="w+", dtype=np.float16, shape=(n, 768))
+    text = open_memmap(tmp, mode="r+") if done else open_memmap(tmp, mode="w+", dtype=np.float16, shape=(n, dim))
     assert len(text) == n, f"{tmp} belongs to other captions; delete it and start again"
 
     start_time, start_row = time.time(), done
     while done < n:
         part = captions[done:done + chunk]
         filled = [i for i, caption in enumerate(part) if caption]
-        features = np.zeros((len(part), 768), np.float16)  # images without a caption keep zeros
+        features = np.zeros((len(part), dim), np.float16)  # images without a caption keep zeros
         if filled:
             features[filled] = encoder([part[i] for i in filled]).numpy()
         assert np.isfinite(features).all(), "the text encoder produced invalid numbers"

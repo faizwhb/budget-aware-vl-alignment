@@ -29,11 +29,11 @@ def grad_norms(model) -> dict:
 def batch_stats(logits: torch.Tensor) -> dict:
     """logits: (B, B) with the true pairs on the diagonal."""
     B = logits.size(0)
-    is_match = torch.eye(B, dtype=torch.bool, device=logits.device)
+    match = logits.diagonal()
     right = torch.arange(B, device=logits.device)
     return {
-        "logit_match": logits[is_match].mean().item(),
-        "logit_mismatch": logits[~is_match].mean().item(),
+        "logit_match": match.mean().item(),
+        "logit_mismatch": ((logits.sum() - match.sum()) / (B * B - B)).item(),  # without copying the (B, B) matrix
         "batch_acc_i2t": (logits.argmax(dim=1) == right).float().mean().item(),  # each image picks a text
         "batch_acc_t2i": (logits.argmax(dim=0) == right).float().mean().item(),  # each text picks an image
     }
