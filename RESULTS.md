@@ -106,3 +106,65 @@ python scripts/sail_figures.py           # -> figures/shared_line.png (and the s
 **Clean scripts checked (Dec 29):**
 - **Every number reproduced:** `scripts/sail_coco.py` gives every value in this section at the precision shown here. That covers the recall table, the mean cosines, both probes, the line test with its histograms, and the six searches (same photos, same top 4, same ranks).
 - **Encoders:** checked on a sample of 100 val and 100 test photos (every 50th) and their 1,000 captions, re-encoded with `align/encoders/` and compared with the cached features. The lowest cosine is 0.99996 for photos and 0.999998 for captions; the small differences come from float16 with different batches. All numbers above are computed from the cached features (`results/sail/features_{val,test}.pt`, copied from `results/features/`).
+
+---
+
+## 2. How robust is the aligned pair to changed captions and photos? (SAIL)
+
+**Claim.** After alignment, SAIL is robust to changes that keep a photo's content: JPEG, greyscale, blur and cropping cost 1.52–6.76 points of R@1. It is much less robust to the wording of a caption. A typo or a rewrite in the same meaning costs more than shuffling the words into nonsense, and swapping one object costs the most.
+
+**Setup.**
+- **Model:** SAIL, as in Result 1.
+- **Test:** COCO Karpathy test with **one caption per photo** (its first), so unchanged R@1 is 41.08 (caption → photo) and 38.82 (photo → caption), not 54.22 / 42.73 as in Result 1.
+- **One change at a time:** each changed caption searches the 5,000 unchanged photos; each changed photo searches the 5,000 unchanged first captions.
+- **Swaps** apply only to captions with a word from the swap table, so those rows use fewer photos, compared with the unchanged captions of the same photos.
+- **Head to head:** how often the original is closer than its changed version (caption rows: to the photo; photo rows: to the caption). 50 = cannot tell them apart.
+- **How the changes are made** (`align/data/changes.py`, seed 0):
+  - **Rewrites:** Qwen2.5-1.5B-Instruct, greedy, asked to keep every fact and add nothing.
+  - **Typos:** two neighbouring letters swapped in a quarter of the words (at least one), in words longer than 3 letters.
+  - **Shuffle:** all words in random order.
+  - **Swaps:** the first word found in a fixed table of 40 object words or 12 colour words.
+  - **Photos:** JPEG quality 8; Gaussian blur radius 4; centre 60% crop; grey box over the largest non-person object (COCO's boxes).
+
+**Result.**
+
+| Change | Photos | R@1 changed | R@1 unchanged, same photos | Change in R@1 | Original wins head to head |
+|---|---|---|---|---|---|
+| **Captions, same meaning** (caption → photo) | | | | | |
+| Written by another person (COCO's 2nd caption) | 5,000 | 43.30 | 41.08 | +2.22 | 48.58 |
+| Rewritten by a language model | 5,000 | 32.06 | 41.08 | −9.02 | 69.70 |
+| Typos in a quarter of the words | 5,000 | 27.14 | 41.08 | −13.94 | 77.38 |
+| **Captions, meaning broken** | | | | | |
+| Word order shuffled | 5,000 | 33.80 | 41.08 | −7.28 | 73.32 |
+| One colour swapped | 951 | 32.70 | 46.06 | −13.36 | 78.65 |
+| One object swapped | 3,410 | 14.84 | 40.82 | −25.98 | 94.99 |
+| **Photos, same content** (photo → caption) | | | | | |
+| Heavy JPEG (quality 8) | 5,000 | 37.30 | 38.82 | −1.52 | 47.16 |
+| Greyscale | 5,000 | 36.94 | 38.82 | −1.88 | 60.10 |
+| Blur (Gaussian, radius 4) | 5,000 | 33.84 | 38.82 | −4.98 | 54.38 |
+| Cropped to the centre 60% | 5,000 | 32.06 | 38.82 | −6.76 | 73.02 |
+| **Photo, content removed** | | | | | |
+| Main object hidden (grey box over the largest non-person object) | 4,930 | 22.98 | 38.72 | −15.74 | 73.33 |
+
+- **What the ideal is:** for a change that keeps the meaning, 50 is ideal. Another person's caption (48.58) is right, because both captions are true; heavy JPEG (47.16) is also indistinguishable. For a change that breaks the meaning or removes content, higher is better.
+- **Hidden objects:** with the main object hidden, the caption prefers the original photo only 73.33% of the time, about the same as for a photo cropped to its centre (73.02).
+- **Word order:** a shuffled, meaningless caption (−7.28) loses less than a caption with a few typos (−13.94). Of the three changes that break the meaning, word order is the one SAIL notices least: the photo prefers its original caption 73.32% of the time, against 78.65% for a colour swap and 94.99% for an object swap.
+- **Rewrites:** in a hand check of 24 rewrites, the language model changed a fact in about 5 (recorded in plan.md, not re-checked). Part of the −9.02 may be the rewrites' fault, not SAIL's.
+
+![R@1 after alignment, unchanged vs changed](figures/robustness.png)
+
+Left: R@1, unchanged (grey) against changed (blue). Right: the head-to-head share, with 50% dashed.
+
+Recreate:
+```bash
+python scripts/sail_coco.py                      # once: the unchanged features
+python scripts/sail_robustness.py                # rewrite, encode, score -> results/sail/robustness.json, figures/robustness.png
+```
+
+**Clean script checked (Dec 29).**
+- **Changes:** every changed caption from `align/data/changes.py` is word-for-word the one used before (all six caption sets), and the 4,930 photos with a main object are the same.
+- **Encoders:** re-encoded on a sample (every 50th photo, 100 photos): the lowest cosine against the cached features is 0.99876 (blur) for photos and 0.999998 for captions. Scores use the cached features.
+- **Corrected: word order shuffled.** The cached features of the shuffled captions did not come from the shuffles the code makes (lowest cosine 0.81 on the sample; the earlier shuffle could not be recovered). They were re-encoded from the code's shuffles: R@1 34.08 → 33.80, head to head 73.42 → 73.32.
+- **One encoding of the unchanged captions:** the old run encoded the 5,000 first captions separately from Result 1; 2,337 came out bit-identical, the rest differ by float16 noise (lowest cosine 0.999997). The clean script uses Result 1's encoding, which moves other rows by at most 0.04 points (2 photos), e.g. unchanged photo → caption R@1 38.84 → 38.82.
+
+**Files.** `scripts/sail_robustness.py`, `align/data/changes.py`; results `results/sail/{robustness.json, rewrites.json, changed.pt}`.
