@@ -4,7 +4,6 @@
 /out/
 /results/
 /logs/
-/figures/
 
 # Work in progress, not part of the package yet
 /scripts/[0-9]*.py
@@ -12,6 +11,9 @@
 /scripts/eval_*.py
 /plan*.md
 /README.md
+/experiments.md
+/report/
+/report_f/
 
 # Python
 __pycache__/
