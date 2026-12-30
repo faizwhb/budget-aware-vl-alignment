@@ -13,6 +13,7 @@ Two encoders that were trained apart, one on images only and one on text only, a
 5. **What is it good for?** Checking whether an image shows what its text says: generated images, edited photos, filtering training data. Not a realism score.
 6. **Where does it break?** It reads a caption as a bag of objects: word order, counts, positions and negation are close to a coin flip.
 
+At the end: [extras](#extras-not-in-the-story), the results that are not part of the story.
 
 ---
 
@@ -336,3 +337,97 @@ python scripts/ours_coco.py                      # COCO for the frozen pair and 
 **Files.** Scripts: `scripts/{cache_cc3m,dreamlip_captions,prepare_data,clean_cc3m,experiments,train,ours_coco}.py`; config: `configs/mlp.yaml`; package: `align/` (training), `align/encoders/` (the towers), `align/evaluation/similarity.py`. Results: `out/<run>/seed<n>/`, `results/ours/coco.json`, `results/cleaning/stats.json`.
 
 ---
+
+## 4. What does alignment cost, and what does it buy?
+
+**Claim.** Alignment slightly weakens what a probe can read from each modality on its own. It strongly improves everything that needs the two modalities to agree: naming classes from text, agreeing with people on caption quality, and having the same neighbours.
+
+**Models.** SAIL (Result 1), and ours: Exp 1 and Exp 2 "both" (3 seeds each, Result 3), and the two other text towers (3.4, 3 seeds each). "No layer" is the frozen pair without any layer.
+
+### 4.1 Cost: what a probe can read from one modality
+
+**ImageNet-1k linear probe** (top-1): trained on 130,732 train images (about 10%), tested on all 50,000 validation images. Its L2 penalty is chosen on the last 10% of the training images (all 1,000 classes present) from 1e-6 to 1e-1. 95% intervals: bootstrap over the validation images.
+
+| | Raw image features | After the layer (seeds 0 / 1 / 2) | Mean |
+|---|---|---|---|
+| SAIL (DINOv2-L) | 83.27 (82.96–83.60) | 81.77 (81.44–82.12) | 81.77 |
+| Ours, Exp 1 (DINOv2-B) | 81.01 (80.67–81.37) | 76.44 / 76.68 / 76.66 | 76.59 |
+| Ours, Exp 2 both | 81.01 | 77.18 / 77.32 / 77.30 | 77.27 |
+| Ours, text tower GTE-large | 81.01 | 76.43 / 76.57 / 76.76 | 76.59 |
+| Ours, text tower Qwen3-Embedding | 81.01 | 76.37 / 76.56 / 76.48 | 76.47 |
+
+- **The cost:** our layer costs 4.42 points (Exp 1), and SAIL's costs 1.50. Each of our intervals is about ±0.4.
+- **The text tower doesn't change it:** what the image side keeps is the same whichever text tower it was aligned to (76.47–76.59).
+
+**COCO topic and 80-object probes** (11 topics, chance 17.06 by always answering the commonest; 80-object mAP, chance 3.58). Trained on Karpathy val, tested on Karpathy test. From the layer's own input to its output:
+
+| | Photos: topic | Photos: 80-object mAP | Captions: topic | Captions: 80-object mAP |
+|---|---|---|---|---|
+| Ours, Exp 1 (3 seeds) | 80.65 → 78.26–78.70 | 74.76 → 72.36–72.52 | 77.38 → 76.03–76.19 | 71.25 → 69.95–70.14 |
+| SAIL | 80.61 → 80.20 | 77.09 → 77.45 | 76.37 → 75.40 | 69.93 → 69.10 |
+
+- **Small costs:** at most 2.40 points for ours (photo 80-object mAP, 74.76 → 72.36) and under 1 point for SAIL. One topic interval is about ±1.1 for photos and ±0.9 for captions.
+- **Fair input:** the "before" is the layer's actual input (CLS + patch mean for photos), not the CLS token alone.
+
+### 4.2 Benefit: everything that needs the two modalities to agree
+
+| | No layer | Ours, Exp 1 (mean of 3) | Ours, Exp 2 both (mean of 3) | SAIL | Chance or reference |
+|---|---|---|---|---|---|
+| ImageNet zero-shot top-1 ("a photo of a {class}.") | 0.09 (ours) / 0.15 (SAIL's pair) | 40.28 | 41.90 | 59.66 | chance 0.10 |
+| Polaris: Kendall τ-c with human ratings | −0.017 (ours) / 0.008 (SAIL's pair) | 0.494 | 0.520 | 0.523 | CLIP ViT-B/32 0.535 |
+| Mutual kNN@10, Platonic test (1,024 Wikipedia pairs) | 0.137 (ours) / 0.131 (SAIL's pair) | 0.162 | 0.151 | 0.182 | chance 0.010; the paper's DINOv2-L × BLOOMZ-560M, best layers: 0.106 |
+| COCO probe trained on captions, tested on photos | 18.24 (ours) / 15.38 (SAIL's pair) | 68.68–70.55 | | 77.55 | commonest topic 17.06 |
+| Mutual kNN@10, COCO (5,000 photos, first caption) | 0.161 (ours) / 0.149 (SAIL's pair) | 0.200 | | 0.239 | chance 0.002 |
+
+- **Model-written captions raise agreement with people:** τ-c goes from 0.494 to 0.520; for reference, SAIL's is 0.523.
+- **Platonic:** the layer raises neighbourhood overlap from 0.137 to 0.162. The model-written captions, which help retrieval and Polaris, lower it (0.151). The best of our runs on this test is the cleaned one (0.179, seed 0).
+- **SAIL's zero-shot:** our 59.66 uses one prompt; SAIL reports 65.4, prompts not checked.
+- **The last two rows** come from the old evaluation script; the clean one (`scripts/coco_probes.py`) reruns them on Dec 30.
+
+**By text tower** (mean of 3 seeds; no-layer values in brackets):
+
+| Text tower | ImageNet zero-shot | Polaris τ-c | Mutual kNN@10, Platonic test |
+|---|---|---|---|
+| EmbeddingGemma (Exp 1) | 40.28 | 0.4942 | 0.1616 (0.1366) |
+| GTE-large | 38.17 | 0.4986 | 0.1443 (0.1302) |
+| Qwen3-Embedding | 37.16 | 0.4963 | 0.1337 (0.1000) |
+
+- **Agreement with people barely depends on the text tower** (0.4942–0.4986), while retrieval does (Result 3.4): EmbeddingGemma is 2.11–3.12 points ahead on zero-shot and 3.52–3.95 on COCO photo → caption, and slightly last on Polaris.
+
+**How it was verified.**
+- **ImageNet (Dec 28):** rerun with the L2 grid widened from 1e-6–1e-3 to 1e-6–1e-1, because 1e-3 had been the top of the old grid. No probe picked a larger penalty, and every value reproduced exactly. The holdout covers all 1,000 classes (3–23 images each). **Dec 29:** the clean script (`scripts/imagenet.py`) gives every value of Dec 28 again, for SAIL and all 19 checkpoints, and adds the intervals.
+- **Polaris (Dec 28):** recomputed independently (scipy Kendall τ) from the cached features; all 14 values match to four decimals. 26,122 pairs, 2,738 images; human ratings take 5 values from 0 to 1. **Dec 29:** the clean script (`scripts/polaris.py`) gives every value again, the no-layer pairs, SAIL and CLIP included.
+- **COCO probes (Dec 29):** the clean script (`scripts/coco_probes.py`) gives every value in the table. Probe penalties are chosen on part of Karpathy val, never on test.
+- **Platonic (Dec 28):** re-encoded the 1,024 pairs independently in float32 on the CPU (the original run used float16 on the GPU), with our own mutual kNN and the paper's 95th-percentile clipping. Every recomputed value is within 0.0008 of the stored one (e.g. SAIL 0.1816 against 0.1821; ours, Exp 1 seed 0, 0.1644 against 0.1636), and the ordering of all runs is the same. The tables quote the stored values; treat their third decimal as ±0.001. The paper's multi-layer DINOv2 × BLOOMZ search was not rerun. **Dec 30:** the clean script (`scripts/platonic.py`) gives every value again.
+
+*Figures to be made.*
+
+Recreate:
+```bash
+python scripts/imagenet.py cache                           # DINOv2-B and -L over ImageNet, once
+python scripts/imagenet.py score sail                      # -> results/imagenet/sail.json
+python scripts/imagenet.py score ours out/*/seed*/best.pt  # -> results/imagenet/ours.json
+python scripts/polaris.py cache                            # the Polaris test split, every tower once
+python scripts/polaris.py score out/*/seed*/best.pt        # -> results/polaris/scores.json
+python scripts/platonic.py out/*/seed*/best.pt             # -> results/platonic/scores.json
+python scripts/coco_probes.py out/e1_baseline/seed*/best.pt out/e2_both/seed2/best.pt   # -> results/coco_probes.json
+```
+
+**Files.** Scripts: `scripts/{imagenet,polaris,platonic,coco_probes}.py`; package: `align/evaluation/{probes,similarity,bootstrap}.py`. Results: `results/{imagenet,polaris,platonic}/`, `results/coco_probes.json`.
+
+---
+
+---
+
+## Extras (not in the story)
+
+One row per result that does not fit the story; nothing here is needed for the sections above.
+
+| Question | Setup | Result | Where | Possible use |
+|---|---|---|---|---|
+| Does the text tower need embedding training, or is any language model of that size enough? | Text tower Qwen3-0.6B-Base (next-word prediction only; mean of the last hidden states over the tokens), everything else as Exp 1; 3 seeds; CC3M validation, COCO test, ImageNet, Polaris, Platonic | Validation R@1 23.40 / 23.44 / 23.52 (mean 23.45), against 29.44 for the same model after embedding training (Qwen3-Embedding) and 32.83 for EmbeddingGemma. COCO R@1 19.82 / 14.57; ImageNet zero-shot 28.98; Polaris τ-c 0.4812 | `out/t_qwen3/`, `results/ours/coco.json` (t_qwen3), `results/{imagenet,polaris,platonic}/`; `scripts/experiments.py run t_qwen3` | Footnote to 3.4, or a post: "the embedding training matters more than the model" |
+| Does the layer lose more on ImageNet than any reduction to its size would? | ImageNet probe on the raw image features reduced with PCA to the layer's output size: DINOv2-B 1,536 → 512 (ours), DINOv2-L 2,048 → 1,024 (SAIL); same probe as 4.1 | PCA keeps 80.35 (ours) and 82.99 (SAIL), against 81.01 / 83.27 raw and 76.59 / 81.77 after the layer: the layer's cost is not the smaller size | `results/before_clean_scripts_dec28/{ours,sail}.json` (old script `scripts/11_eval_imagenet.py`; not in the clean `scripts/imagenet.py`) | Footnote to 4.1 |
+| Does a wide layer overfit CC3M? | Hidden width 32,768 (109,123,074 parameters, about SAIL's size), seed 0, 10,000 steps; validation every 500 steps | Validation R@1 peaks at 35.35 (step 2,000) and is 31.34 at the last step, while training loss keeps falling (0.2068 at step 9,950); validation loss 8.27 | `out/b_width32768/seed0/{train,val}.csv`, `training.png` | Footnote to 3.7 (why width does not carry over) |
+| Do ties between repeated captions change CC3M validation? | 231 of the 13,443 validation pairs have a caption repeated word for word; the logged values count such ties as hits | Counted as misses, validation is 0.08–0.19 lower per run; `e2_both/seed2` stays the best (33.75) | `align/metrics.py` (validation), Result 3 checks | Keep as a note in 3 |
+| Does the Platonic paper's own method give the same picture on our encoders? | Mutual kNN@10 on the 1,024 Wikipedia pairs, the paper's method: every layer of DINOv2 against every layer of BLOOMZ-560M, best pair | DINOv2-L × BLOOMZ 0.1063 (the paper's pair), DINOv2-B × BLOOMZ 0.0947; DINOv2-B (best layer) × EmbeddingGemma 0.1300 | `results/platonic/scores.json`, `scripts/platonic.py` | Footnote to 4.2 |
+| Does the text tower change what captions alone tell? | COCO caption probes (topic, 80-object mAP), before and after the layer, for each text tower; seed 0 | Captions, topic before → after: EmbeddingGemma 77.38 → 76.10, GTE-large 76.37 → 74.95, Qwen3-Embedding 77.08 → 75.92, Qwen3-0.6B-Base 73.15 → 72.70. Photos stay 80.65 → 78.05–78.70 | `results/coco_probes.json`, `scripts/coco_probes.py` | Footnote to 4.1 |

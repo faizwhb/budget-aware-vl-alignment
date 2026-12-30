@@ -77,7 +77,7 @@ def mean_cosines(image: torch.Tensor, text: torch.Tensor) -> dict:
     return {"mean cosine, own captions": round(own.mean().item(), 5), "mean cosine, other captions": round(others.item(), 5)}
 
 
-def cross_modal_probes(sp: dict, device: str) -> dict:
+def cross_modal_probes(sp: dict, device: str, spaces=("no layer", "trained layer")) -> dict:
     """Topic probes (11 topics) trained on captions and tested on photos, and the other way round"""
     val, test = karpathy_split("val"), karpathy_split("test")
     _, y_val, names = topic_labels(val.ids)
@@ -87,7 +87,7 @@ def cross_modal_probes(sp: dict, device: str) -> dict:
     per_caption = lambda t: t.repeat_interleave(5)
     out = {"photos with a topic in test": int(k_test.sum()),
            "commonest topic (always answer the commonest topic in val)": round(100 * (y_test[k_test] == y_val[k_val].mode().values).float().mean().item(), 2)}
-    for space in ("no layer", "trained layer"):
+    for space in spaces:
         (image_val, text_val), (image_test, text_test) = sp["val"][space], sp["test"][space]
         on_photos = linear_probe(image_val[k_val], y_val[k_val])
         on_captions = linear_probe(text_val[per_caption(k_val)], per_caption(y_val)[per_caption(k_val)], group=5)
