@@ -11,7 +11,7 @@ Two encoders that were trained apart, one on images only and one on text only, a
 3. **Can you make your own, on a laptop?** Yes: DINOv2-B, EmbeddingGemma and a 6.8M-parameter layer trained on CC3M in minutes. Then what matters: model-written captions (+8.98 on COCO), the text tower (the smallest one is best), the recipe (hardly at all), data (more helps) against layer size (mostly learns CC3M), and cleaning (half the pairs keep almost everything).
 4. **What does alignment cost, and what does it buy?** A little of what each side knows alone (ImageNet probe −1.50 for SAIL, −4.42 for ours); everything that needs the two sides to agree (zero-shot naming, agreement with people, shared neighbours).
 5. **What is it good for?** Checking whether an image shows what its text says: generated images, edited photos, filtering training data. Not a realism score.
-6. **Where does it break?** It reads a caption as a bag of objects: word order, counts, positions and negation are close to a coin flip.
+6. **Where does it break?** It reads a caption as a bag of objects: word order, counts and positions are close to a coin flip, and "no" is mostly ignored ("there is no dog" still finds dogs).
 
 At the end: [extras](#extras-not-in-the-story), the results that are not part of the story.
 
@@ -382,7 +382,7 @@ python scripts/ours_coco.py                      # COCO for the frozen pair and 
 - **Model-written captions raise agreement with people:** τ-c goes from 0.494 to 0.520; for reference, SAIL's is 0.523.
 - **Platonic:** the layer raises neighbourhood overlap from 0.137 to 0.162. The model-written captions, which help retrieval and Polaris, lower it (0.151). The best of our runs on this test is the cleaned one (0.179, seed 0).
 - **SAIL's zero-shot:** our 59.66 uses one prompt; SAIL reports 65.4, prompts not checked.
-- **The last two rows** come from the old evaluation script; the clean one (`scripts/coco_probes.py`) reruns them on Dec 30.
+- **The last two rows, checked with the clean script** (`scripts/coco_probes.py`, Dec 30): the no-layer probes and every mutual kNN@10 and CKA value come out exactly as before. The probes on the trained layer move by up to 0.52 points (SAIL 77.55 → 78.07; ours 68.26–70.79), because the probe's solver stops at slightly different points of a flat optimum; that is within their 95% intervals (about ±1.1). The table keeps the first run.
 
 **By text tower** (mean of 3 seeds; no-layer values in brackets):
 
@@ -416,6 +416,97 @@ python scripts/coco_probes.py out/e1_baseline/seed*/best.pt out/e2_both/seed2/be
 **Files.** Scripts: `scripts/{imagenet,polaris,platonic,coco_probes}.py`; package: `align/evaluation/{probes,similarity,bootstrap}.py`. Results: `results/{imagenet,polaris,platonic}/`, `results/coco_probes.json`.
 
 ---
+
+## 5. What is it good for? Does the image show what its text says?
+
+**Claim.** An aligned model can check whether an image shows what its text says: whether a generated image follows its prompt, or whether a real photo contains what its caption claims. It checks *what* is there well: a swapped object is caught 90.82–93.25% of the time. It checks *how many*, *where* and *who does what to whom* much less reliably, at 53.64–79.23% where 50% is a coin flip (Result 6). It does not tell real images from generated ones; if anything it scores generated images higher.
+
+### Does the image show what its text says?
+
+**Setup.**
+- **Agreement with people:** the Polaris test (Wada et al., CVPR 2024) has 26,122 pairs of a real photo and a candidate caption, written by people or by ten captioning models, each with a human rating. The photos stay real; the captions vary. Agreement is Kendall τ-c between the model's image-caption cosine and the human rating.
+- **Mismatched text:** each COCO Karpathy test photo is scored against its true caption and a changed one (Result 6). The score is the % of photos closer to the true caption; 50 is a coin flip.
+
+**Result.**
+- **The score ranks captions the way people do.** Polaris τ-c: ours 0.520 (Exp 2 both, mean of 3 seeds), SAIL 0.523, CLIP ViT-B/32 0.535. With no layer: −0.017 (our pair) and 0.008 (SAIL's pair).
+- **It catches the wrong object** (ours / SAIL / SigLIP B/16): one object swapped ("a dog" → "a cat") 90.82 / 93.25 / 91.91.
+- **It is much less reliable on actions, how many, where and who does what:**
+  - Verb or state swapped ("sitting" → "standing"): 73.98 / 78.56 / 69.15.
+  - Number changed by one: 63.85 / 72.56 / 79.23.
+  - Position swapped ("on top of" → "under"): 59.54 / 64.73 / 53.64.
+  - Two nouns swap places ("a man riding a horse" → "a horse riding a man"): 63.55 / 74.28 / 57.22.
+  - Negation: worse than a coin flip, see Result 6.
+- **Words in the image:** pasting the wrong object's name onto the photo fools SigLIP (92.30 → 18.10) but not ours or SAIL (91.40 → 89.70 and 94.20 → 93.40); DINOv2 doesn't read words.
+- **Not tested:** headlines that don't describe the photo (clickbait). Every test here uses captions that describe the image.
+
+### Filtering training data
+
+Our own model scored CC3M. Training on the pairs it kept beats training on an equally large random subset, and is level with training on all the data (Result 3.6). COCO R@1 is 36.02 / 27.88 for the cleaned 1,524,795 pairs, 32.67 / 25.56 for a random 1,524,795, and 35.17 / 27.00 for all 2,905,954 (means of 3 seeds). Each half of CC3M was scored by a model that never trained on it.
+
+### Judging generated images
+
+**Setup.**
+- **Prompts:** 1,000 COCO test captions, one per photo, from `scripts/sample_prompts.py --scale 1000`. The first 250 are spread evenly over 12 topic groups and come from openly licensed photos; the other 750 are drawn from all 5,000 test photos with a second seed.
+- **Generators:** FLUX.2 klein 4B (4 steps, guidance 1.0) and Qwen-Image 2.1 Turbo (its 8-step schedule), at 512 × 512, with 4-bit weights and one fixed seed per image.
+- **Judges:** our best model by CC3M validation (`e2_both/seed2`, the same model in every judging test), our towers with no layer, SAIL, CLIP ViT-B/32 and SigLIP B/16.
+- **Reference:** the real COCO photos of the same captions.
+- **Measure:** R@1, photo → prompt and prompt → photo. With 1,000 images a match is harder to find than with 250, so the table gives the exact average over every collection of 250 images that holds the right one (chance 0.4). The plain 1,000-way R@1 (chance 0.1) is in `results/judging/generated_1000.json`.
+
+| Judge | Real COCO photo | FLUX.2 klein | Qwen-Image 2.1 |
+|---|---|---|---|
+| Ours | 73.07 / 74.42 | 91.20 / 91.82 | 87.39 / 86.85 |
+| SAIL | 76.78 / 78.96 | 92.41 / 93.59 | 87.95 / 88.10 |
+| CLIP ViT-B/32 | 72.19 / 68.99 | 88.99 / 86.51 | 83.83 / 80.53 |
+| SigLIP B/16 | 82.52 / 81.98 | 94.38 / 94.26 | 89.70 / 89.06 |
+| No layer (ours) | 0.39 / 0.38 | 0.26 / 0.35 | 0.27 / 0.27 |
+
+- **Every judge finds a generated image's prompt more easily than a real photo's caption.** A likely reason, not tested: a generated image is drawn from the caption itself, while a real caption describes only part of its photo.
+- **Not a realism score.** Every judge also gives a generated image a higher mean cosine with its prompt than a real photo with its caption (real / Qwen / FLUX): ours 0.2563 / 0.2867 / 0.3032, SAIL 0.3147 / 0.3635 / 0.3937, CLIP 0.3042 / 0.3176 / 0.3207, SigLIP 0.1140 / 0.1259 / 0.1407. Read each judge on its own: every judge has its own cosine scale (SigLIP's especially), so these cosines cannot be compared across judges; only the order within one judge counts. A filter that keeps the highest scores prefers generated images over real ones.
+- **Generators:** every judge puts FLUX above Qwen, by 3.81 (ours) to 5.16 (CLIP) points photo → prompt.
+- **How to read it:** this measures whether an image matches its prompt better than the other images do. It doesn't measure image quality.
+
+![Generated images: R@1 per judge](figures/generated_1000.png)
+
+### Judging edited photos
+
+**Setup.**
+- **Edits:** 1,000 edits of real photos: 600 object swaps and 400 colour swaps (`scripts/sample_prompts.py --scale 1000`). The instruction is "Edit this photo so that it matches: <new caption>". FLUX runs at 512 px, Qwen at 448 px (512 px doesn't fit in 8 GB). Count and position edits are in Result 6.
+- **"Edit happened":** the edited photo is closer to the new caption than to the old one. In brackets is the same test on the **unedited** photo, which should be low.
+
+| Judge | FLUX object | FLUX colour | Qwen object | Qwen colour |
+|---|---|---|---|---|
+| Ours | 35.67 (5.50) | 73.00 (22.50) | 33.83 (5.50) | 63.50 (22.50) |
+| SAIL | 35.33 (4.33) | 75.00 (22.25) | 31.50 (4.33) | 64.00 (22.25) |
+| SigLIP B/16 | 41.83 (5.50) | 94.50 (8.75) | 36.33 (5.50) | 75.50 (8.75) |
+| CLIP ViT-B/32 | 40.67 (7.83) | 89.00 (12.75) | 35.50 (7.83) | 70.75 (12.75) |
+| No layer (ours) | 49.67 (48.67) | 51.00 (54.50) | 50.67 (48.67) | 54.00 (54.50) |
+
+- **Every aligned judge separates real edits from no edit.** The gap between edited and unedited is 27.17–36.33 points for object swaps and 41.00–85.75 for colour swaps. Without a layer, both are coin flips.
+- **The editors often don't make the object swap.** Only 31.50–41.83% of object edits register with any judge, and the examples show many photos left unchanged.
+- **Colour edits are where the judges differ most:** SigLIP and CLIP register 89.00–94.50% of FLUX's colour edits, ours and SAIL 73.00–75.00%. The frozen-and-aligned models bind colours worse (Result 6).
+- **Similarity to the original photo** (DINOv2-B, 1 = identical): FLUX 0.783 for object edits and 0.845 for colour edits; Qwen 0.802 and 0.880.
+
+![Edited photos: edited against unedited, per judge](figures/edits_1000.png)
+
+Recreate:
+```bash
+python scripts/sample_prompts.py --scale 1000                   # -> data/samples/{generation,edits}_1000.json
+python scripts/generate.py images flux --scale 1000             # 1,000 images each -> data/generated/<model>/
+python scripts/generate.py images qwen --scale 1000
+python scripts/generate.py edits flux --scale 1000              # 1,000 edits each -> data/edited/<model>/
+python scripts/generate.py edits qwen --size 448 --scale 1000
+python scripts/judge_images.py --scale 1000                     # -> results/judging/{generated,edits}_1000.json, both figures
+```
+Without `--scale 1000`, the same commands make and judge the first 250 prompts and 170 edits.
+
+**How it was checked.**
+- **Samples:** `scripts/sample_prompts.py` writes `generation.json` and `edits.json` byte-identical to the ones used. The 1,000 sample keeps the 250 sample as its first part.
+- **Generation:** one image and one edit per model, remade with `scripts/generate.py --only` (photo 1003, edit 1581), are pixel-identical to the stored files. One FLUX edit run ran out of GPU memory at 989 of 1,000 (another job was on the GPU); the last 11 were made alone afterwards, and nothing was overwritten.
+- **The 250 sample (Dec 28) agrees within its noise:** for example, ours on real photos was 70.0 / 73.2 among the 250, and is 73.07 / 74.42 averaged over collections of 250 from the 1,000. One claim did not survive: with 250 prompts the FLUX-over-Qwen gap looked largest for ours (10.8 points) and smallest for SigLIP (3.2). With 1,000 they are close (3.81–5.16), and ours is the smallest.
+- **Two scripts, one answer:** `scripts/failures.py` scores the same 1,000 edits from its own encoding and gives the same values, except one SAIL cell (FLUX colour, 74.75 against 75.00: one edit of 400). SAIL's float16 text tower gives slightly different numbers in different batches.
+- **Ties:** two of the prompts are word-for-word the same ("A man riding skis down a snow covered slope.", photos 2445 and 2311). Every judge encodes each distinct text once (`align/judges.py`), so the two share one embedding, and ties count as misses.
+
+**Files.** Scripts: `scripts/{sample_prompts,generate,judge_images}.py`; package: `align/judges.py`. Results: `results/judging/{generated,edits}_1000.json`, and every judge's embedding of every image and text in `results/judging/raw_1000/`. Images: `data/{generated,edited}/`. The 250 run is kept: `results/judging/{generated,edits}.json`.
 
 ---
 
