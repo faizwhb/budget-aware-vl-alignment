@@ -193,10 +193,10 @@ def draw(results: dict, path: Path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stages", nargs="*", choices=["rewrite", "encode", "score"], default=["rewrite", "encode", "score"])
+    parser.add_argument("stages", nargs="*", choices=["rewrite", "encode", "score"], help="default: all three in order")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    for stage in args.stages:
+    for stage in args.stages or ["rewrite", "encode", "score"]:
         globals()[stage]()
 
 
