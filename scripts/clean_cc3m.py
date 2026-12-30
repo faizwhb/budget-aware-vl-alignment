@@ -14,6 +14,7 @@ Random control: the same number of pairs, drawn at random from all pairs. One se
 random choice, in this order: the copy kept per caption, the two halves, the control.
 """
 
+import argparse
 import json
 import re
 import subprocess
@@ -124,4 +125,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     main()

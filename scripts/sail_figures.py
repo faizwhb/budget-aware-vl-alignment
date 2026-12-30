@@ -6,6 +6,7 @@ Usage:
 Only openly licensed photos are shown (CC BY 2.0, CC BY-SA 2.0, no known copyright): see align/data/coco.py.
 """
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -133,4 +134,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     main()

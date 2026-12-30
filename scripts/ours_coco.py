@@ -18,6 +18,7 @@ Both towers run once on COCO; their outputs are saved in results/ours/features_{
 encoder, its caption features in results/ours/features_{val,test}.<encoder>.pt).
 """
 
+import argparse
 import json
 import sys
 from collections import defaultdict
@@ -209,7 +210,9 @@ def draw_all(results: dict):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--figure"]:  # redraw from results/ours/coco.json, no evaluation
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--figure", action="store_true", help="redraw the figures from results/ours/coco.json, no evaluation")
+    if parser.parse_args().figure:
         draw_all(json.loads((OUT / "coco.json").read_text()))
     else:
         main()

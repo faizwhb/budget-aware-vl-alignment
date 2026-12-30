@@ -10,6 +10,7 @@ Only the first row of a key that appears twice is kept. scripts/prepare_data.py 
 Also printed: how many of our cached photos (scripts/cache_cc3m.py) have DreamLIP captions.
 """
 
+import argparse
 import csv
 from pathlib import Path
 
@@ -26,6 +27,7 @@ def one_line(text: str) -> str:
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     ours = {}
     pieces = sorted(PIECES.glob("cc3m-train-*.pt"))
     for piece in pieces:
