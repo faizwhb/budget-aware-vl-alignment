@@ -5,14 +5,8 @@
 /results/
 /logs/
 
-# Work in progress, not part of the package yet
-/scripts/[0-9]*.py
-/scripts/common.py
-/scripts/eval_*.py
-/plan*.md
-/experiments.md
-/report/
-/report_f/
+# Old scripts and notes from before the clean-up, kept locally
+/old/
 
 # Python
 __pycache__/
