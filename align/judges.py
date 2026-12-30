@@ -10,6 +10,8 @@
     clip      CLIP ViT-B/32, the model CLIPScore uses
     siglip    SigLIP B/16, both encoders trained together, about our size
 
+text_only_scores(texts) is the check without an image: how natural each text reads to a small language model.
+
 Identical texts always get identical embeddings: each distinct string is encoded once. Without this, float16 noise
 from batching (padding) can make two copies of the same caption differ, and a tie would be decided by noise.
 """
@@ -25,6 +27,7 @@ from align.model.sail import load_sail
 from align.training.checkpoint import load_checkpoint, model_from_checkpoint
 
 CLIP_REPO = "openai/clip-vit-base-patch32"
+TEXT_ONLY_REPO = "Qwen/Qwen2.5-1.5B-Instruct"
 SIGLIP_REPO = "google/siglip-base-patch16-224"
 # The one model of ours that Results 5 and 6 (and the negation test) use, fixed so they stay comparable while more
 # runs train: the best of Exps 1-3 by CC3M validation R@1 (mean of both directions, 33.94) when Result 5 was run.
@@ -156,3 +159,24 @@ def load_judge(name: str, out_dir: Path | None = None, device: str = "cuda") -> 
     if name == "ours":
         return Ours(out_dir.parent / OURS_CHECKPOINT, device)
     return {"no layer": NoLayer, "sail": SAIL, "clip": CLIP, "siglip": SigLIP}[name](device)
+
+
+@torch.no_grad()
+def text_only_scores(texts: list[str], device: str = "cuda") -> torch.Tensor:
+    """The text-only check: how natural each caption reads to a small language model, with no image.
+
+    Returns the mean log-probability per token of each text (N,). If, of a true and a changed caption, the language model
+    alone prefers the true one, a test can be passed from the wording, without looking at the image."""
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained(TEXT_ONLY_REPO, padding_side="right")
+    model = AutoModelForCausalLM.from_pretrained(TEXT_ONLY_REPO, dtype=torch.bfloat16).to(device).eval()
+    scores = torch.empty(len(texts))
+    by_length = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+    for start in range(0, len(by_length), 16):
+        rows = by_length[start:start + 16]
+        # a start token first, so that the first word is scored too
+        batch = tokenizer(["<|endoftext|>" + texts[i] for i in rows], return_tensors="pt", padding=True).to(device)
+        log_probs = model(**batch).logits[:, :-1].float().log_softmax(-1).gather(2, batch.input_ids[:, 1:, None])[..., 0]
+        mask = batch.attention_mask[:, 1:].float()
+        scores[rows] = ((log_probs * mask).sum(1) / mask.sum(1)).cpu()
+    return scores

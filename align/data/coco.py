@@ -51,6 +51,32 @@ def annotations() -> dict:
         return json.loads(z.read("annotations/instances_val2014.json"))
 
 
+def object_labels(ids: list[int]) -> tuple[list[dict], list[int], list[bool], list[str]]:
+    """Which COCO objects each photo holds, from the object boxes; crowd regions are left out.
+
+    share:  per photo, {object name: its largest box's share of the photo's area}
+    count:  per photo, the number of boxes
+    crowd:  per photo, whether it also has a crowd region (many objects in one box)
+    names:  the 80 object names, sorted
+    """
+    d = annotations()
+    names = {c["id"]: c["name"] for c in d["categories"]}
+    area = {i["id"]: i["width"] * i["height"] for i in d["images"]}
+    row = {i: r for r, i in enumerate(ids)}
+    share, count, crowd = [defaultdict(float) for _ in ids], [0] * len(ids), [False] * len(ids)
+    for a in d["annotations"]:
+        r = row.get(a["image_id"])
+        if r is None:
+            continue
+        if a["iscrowd"]:
+            crowd[r] = True
+            continue
+        count[r] += 1
+        name = names[a["category_id"]]
+        share[r][name] = max(share[r][name], a["area"] / area[a["image_id"]])
+    return [dict(s) for s in share], count, crowd, sorted(names.values())
+
+
 def topic_labels(ids: list[int]) -> tuple[torch.Tensor, torch.Tensor, list[str]]:
     """What each photo shows, from COCO's object boxes.
 

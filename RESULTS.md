@@ -510,6 +510,130 @@ Without `--scale 1000`, the same commands make and judge the first 250 prompts a
 
 ---
 
+## 6. Where does it break?
+
+**Claim.** All three aligners see objects well but read a caption largely as a bag of objects. Swapping two words, changing a number or a position is close to a coin flip for all of them, and "no" is mostly ignored. Each also has faults of its own:
+- **SigLIP**, whose two encoders were trained together, is fooled by text pasted into a photo and ignores text past 64 tokens.
+- **The frozen-and-aligned models** (ours and SAIL) are immune to pasted text, but count and bind colours worse.
+
+### Changed captions
+
+**Setup.**
+- **Judges:** ours (`e2_both/seed2`); SAIL; SigLIP B/16 (`google/siglip-base-patch16-224`), a model trained end to end at about our size.
+- **Test:** COCO Karpathy test, one test per photo and change: the first of its 5 captions that the change applies to. Changes are made by fixed rules (`align/data/changes.py`), with seed 0.
+- **Measure:** % of photos closer to the true caption than to the changed one (50 = coin flip; a tie counts as a miss).
+- **Text only:** Qwen2.5-1.5B-Instruct picks whichever caption has the higher mean log-probability per token, without seeing the photo.
+
+| Change | Photos | Ours | SAIL | SigLIP | Text only |
+|---|---|---|---|---|---|
+| One object swapped ("a dog" → "a cat") | 4,279 | 90.82 | 93.25 | 91.91 | 79.20 |
+| Two nouns swap places ("a man riding a horse" → "a horse riding a man") | 4,472 | 63.55 | 74.28 | 57.22 | 95.75 |
+| All words shuffled | 5,000 | 58.44 | 73.40 | 69.54 | 100.00 |
+| Verb or state swapped ("sitting" → "standing") | 3,867 | 73.98 | 78.56 | 69.15 | 84.69 |
+| Two colours swap places | 302 | 57.28 | 64.24 | 76.49 | 70.86 |
+| Number changed by one ("two" → "three") | 1,170 | 63.85 | 72.56 | 79.23 | 82.56 |
+| Position swapped ("on top of" → "under") | 2,118 | 59.54 | 64.73 | 53.64 | 77.05 |
+| Negation: "There is no <absent object>" against "There is no <object in the photo>" | 4,952 | 52.14 | 46.71 | 33.24 | 13.71 |
+
+- **Objects are seen;** word order and position are near chance.
+- **SigLIP counts and binds colours best** (79.23 and 76.49), but is the worst on swapped nouns (57.22).
+- **Watch out, the tests leak through the text:** the text-only model beats all three judges on most tests. Our changed captions are often odd sentences, so these tests show whether a judge sees the change; they are not a benchmark like SugarCrepe. The one test the text-only model fails is negation (13.71), where both captions read equally well.
+
+**Is the fault in the frozen text tower?** Cosine between the true and changed caption, our text tower alone (EmbeddingGemma) → after our layer:
+- **Swapped nouns:** 0.954 → 0.908.
+- **Shuffled words:** 0.939 → 0.839.
+- **Changed number:** 0.941 → 0.953.
+- **Swapped colours:** 0.983 → 0.965.
+
+Our layer pulls word-order changes apart but pushes number changes closer together, and colour swaps stay the closest pair. Those are our two weakest tests. Cosines compare only within one space: an average pair of different captions has cosine 0.192 in ours, 0.134 in SAIL and 0.461 in SigLIP. So SigLIP's 0.461 is not "more similar" than ours: it is a different scale.
+
+### Does it understand "no"?
+
+The negation row above mixes two things: the object named, and the word "no". This test pulls them apart.
+
+**Setup.**
+- **Photos:** the 4,952 COCO test photos with at least one labelled object. For each, the object that covers most of the photo (present) and a random COCO object that is neither labelled in the photo nor named in any of its 5 captions (absent).
+- **Judges:** ours, SAIL, SigLIP B/16 and CLIP ViT-B/32. Each test is a true and a false caption, scored as above; 95% intervals by bootstrap over photos.
+
+| Test | True caption | False caption | Ours | SAIL | SigLIP | CLIP | Text only |
+|---|---|---|---|---|---|---|---|
+| Control, no negation | a photo of a dog. | a photo of a giraffe. | 96.34 | 85.10 | 94.75 | 97.48 | 67.18 |
+| Present object: affirmed or denied | a photo of a dog. | a photo with no dog. | 73.40 | 64.48 | 41.28 | 84.96 | 100.00 |
+| Absent object: denied or affirmed | a photo with no giraffe. | a photo of a giraffe. | 88.41 | 76.33 | 98.45 | 68.98 | 0.00 |
+| Which object is denied ("with no") | a photo with no giraffe. | a photo with no dog. | 15.93 | 24.68 | 19.89 | 12.96 | 35.24 |
+| Which object is denied ("without") | a photo without a giraffe. | a photo without a dog. | 10.16 | 24.47 | 25.87 | 16.03 | 35.92 |
+| Which object is denied ("there is no") | there is no giraffe in this photo. | there is no dog in this photo. | 10.62 | 23.20 | 14.22 | 7.09 | 39.62 |
+| Which object is denied ("not a photo of") | this is not a photo of a giraffe. | this is not a photo of a dog. | 6.24 | 15.04 | 16.88 | 5.23 | 34.35 |
+| Same words, present object first | a photo of a dog and no giraffe. | a photo of a giraffe and no dog. | 93.01 | 87.18 | 94.12 | 91.52 | 46.77 |
+| Same words, present object last | a photo with no giraffe and a dog. | a photo with no dog and a giraffe. | 93.58 | 87.32 | 88.53 | 74.92 | 36.73 |
+| After a real caption | <caption> There is no giraffe. | <caption> There is no dog. | 55.55 | 46.89 | 36.45 | 40.17 | 11.31 |
+| A contradiction added | <caption> | <caption> There is no dog. | 61.35 | 75.81 | 48.08 | 70.56 | 20.11 |
+
+(Examples for a photo of a dog with no giraffe in it.)
+
+- **Naming the object wins.** When each caption names one object and denies it, every judge prefers the caption that names the object in the photo: "there is no dog in this photo" beats "there is no giraffe in this photo" for a photo of a dog. All four judges score 5.23–25.87%, far below a coin flip. They answer the opposite of the truth.
+- **But "no" is not ignored altogether.** With the same words on both sides ("a dog and no giraffe" against "a giraffe and no dog"), all four judges pick the right one 74.92–94.12% of the time. A judge that only favoured the object named first would pass one order and fail the other; ours passes both (93.01 and 93.58). So "no" weakens the object that follows it, but does not turn it off.
+- **A false "There is no <object in the photo>" is hardly noticed:** adding it to the photo's own caption is caught 48.08–75.81% of the time.
+- **SigLIP likes "with no" in itself:** for a photo of a dog it prefers "a photo with no dog" over "a photo of a dog" (41.28), and "a photo with no giraffe" over "a photo of a giraffe" at 98.45.
+- **The text-only model has no way in:** it prefers the plainer sentence whatever the photo shows (100.00 and 0.00 on the two mirror tests), so these tests can't be passed from the wording alone.
+- **The negation row of the first table** uses the same template as "After a real caption", but a random present object and any absent one; here the present object is the largest and the absent one is named in none of the captions. Both are near or below chance (52.14 against 55.55 for ours).
+
+**Search:** for each of the 74 COCO objects in at least 50 test photos, rank all 5,000 photos by "a photo of a <x>." and by "a photo with no <x>.". Of the 50 best photos, how many contain <x>? On average 3.82% of photos do.
+
+| Query | Ours | SAIL | SigLIP | CLIP | Ideal |
+|---|---|---|---|---|---|
+| "a photo of a <x>." | 71.81 | 76.49 | 80.30 | 69.30 | 100 |
+| "a photo with no <x>." | 56.00 | 61.59 | 67.65 | 62.22 | 0 |
+
+Searching for "no <x>" mostly finds <x>.
+
+**The text side:** cosine between "a photo of a <x>." and "a photo with no <x>.", against the cosine between "a photo of a <x>." and "a photo of a <y>." (another object):
+- **Our text tower alone:** 0.793 against 0.726; after our layer: 0.739 against 0.434.
+- **SAIL's text tower alone:** 0.773 against 0.697; after its layer: 0.556 against 0.312.
+- **SigLIP:** 0.871 against 0.804. **CLIP:** 0.883 against 0.764.
+
+In every space, "no dog" is closer to "a dog" than "a cat" is to "a dog". Put the other way: of the 80 "a photo of a <y>." captions, "a photo with no <x>." is closest to the one with its own object for 86.25% (CLIP) to 97.50% (SAIL, SigLIP) of the 80 objects; for ours, 98.75% with the text tower alone and 88.75% after the layer. The text side already files "no dog" under dog, and the layer keeps it there.
+
+![Does the aligned model understand "no"?](figures/negation.png)
+
+![Searching for "no <x>"](figures/negation_search.png)
+
+### Other faults
+
+Ours / SAIL / SigLIP:
+- **Text pasted into the photo** (1,000 photos, the swapped-in object's name in a white box): with the wrong object's name, 91.40 → 89.70 / 94.20 → 93.40 / **92.30 → 18.10**. A neutral word gives 89.80 / 93.40 / 90.20, so for ours and SAIL the small drop comes from the box covering part of the photo. DINOv2 doesn't read words.
+- **Long captions** (5 captions joined, one object swapped, 4,279 photos):
+  - Single sentence: 90.79 / 93.25 / 91.91.
+  - Swap in the first sentence: 74.41 / 85.63 / 80.02.
+  - Swap in the last sentence: 66.42 / 77.71 / **49.19**.
+  - SigLIP truncates at 64 tokens, which cuts 47.28% of these captions; ours cuts 0.35% at 96 tokens.
+- **Small objects** ("a photo of a <object>" against every absent COCO object, chance 50): objects under 0.5% of the photo score 76.70 / 70.81 / 81.21; objects over 25% score 95.79 / 87.86 / 96.32.
+- **Crowded photos:** the same test drops from 97.05 / 92.10 / 96.14 with 1–2 labelled objects to 78.68 / 68.40 / 84.56 with more than 20.
+- **Same two nouns in opposite order** (2,000 photo pairs, Winoground-style group score, chance 16.67): 64.05 / 70.00 / 74.35. This is easier than Winoground, because the rest of the two captions differs too.
+- **Photos that look alike to a judge** (the 300 pairs each judge's image side finds most similar, scored with their own captions): random pairs are solved at 99.74 / 99.68 / 99.84. On their own look-alike pairs: ours 58.67, SAIL 59.67, SigLIP 67.50.
+- **Edits that change a count or a position** (FLUX.2 klein; 46 count and 60 position edits): the edited photo is closer to the new caption 52.17% of the time for ours (count), but so is the unedited photo (47.83%). None of the judges separates these edits from no edit.
+
+Recreate:
+```bash
+python scripts/failures.py build --scale 1000                  # -> results/failures/tests_1000.json, data/failures/typo/
+python scripts/failures.py encode ours --scale 1000            # -> results/failures/emb_1000/ours.pt (then sail, siglip)
+python scripts/failures.py lm --scale 1000                     # -> results/failures/lm_1000.pt
+python scripts/failures.py score --scale 1000                  # -> results/failures/scores_1000.json
+python scripts/negation.py build                               # -> results/negation/tests.json
+python scripts/negation.py encode ours                         # -> results/negation/emb/ours.pt (then sail, siglip, clip)
+python scripts/negation.py lm
+python scripts/negation.py score                               # -> results/negation/scores.json, both figures
+```
+
+**How it was checked.**
+- **Dec 28:** every number of the first run was recomputed independently from the saved embeddings and test cases, with zero mismatches. That covered the caption tests, long captions and pasted text for all three judges; every text-only result; and small objects, crowds, word pairs, look-alike pairs, text cosines, the modality gap and the count and position edits.
+- **Dec 30, the clean script at 1,000:** every test built from COCO is identical to the first run (`tests_1000.json` against `tests.json`). Ours and SigLIP give the same numbers to the last digit. SAIL moves by at most 0.09 points (shuffled words, 73.36 → 73.40), and the text-only model by at most 0.33 (swapped colours, 71.19 → 70.86): both run in reduced precision, and the batches differ when the generated images and edits are added. The table gives the 1,000 run.
+- **The clean-up of the scripts** (`scripts/failures.py` and `scripts/negation.py` rewritten for reading, Dec 30): rebuilt from the saved embeddings, every test file, score file, raw file, pasted-text image and figure is byte-identical to before.
+
+**Files.** Scripts: `scripts/{failures,negation}.py`; package: `align/data/changes.py` (the caption changes), `align/data/coco.py` (object labels), `align/judges.py` (the judges and the text-only check). Results: `results/failures/{tests,scores}_1000.json`, `emb_1000/`, `lm_1000.pt`, `raw_1000.pt`; `results/negation/{tests,scores}.json`, `emb/`, `lm.pt`. Images: `data/failures/typo/`, `data/edited_f/` (the count and position edits).
+
+---
+
 ## Extras (not in the story)
 
 One row per result that does not fit the story; nothing here is needed for the sections above.
